@@ -1,5 +1,4 @@
 ﻿using AndreasReitberger.Maui.Attributes;
-using System.Diagnostics;
 using System.Reflection;
 
 namespace AndreasReitberger.Maui.Helper
@@ -32,40 +31,31 @@ namespace AndreasReitberger.Maui.Helper
 
         public static void SetSettingValue(MemberInfo memberInfo, object? settings, object? settingValue, Type? settingType)
         {
-            try
+            ArgumentNullException.ThrowIfNull(memberInfo);
+            Type targetType = settingType ?? GetSettingType(memberInfo) ?? typeof(object);
+            if (settingValue is null)
             {
-                if (settingValue == null)
-                {
-                    Debug.WriteLine($"MauiSettings: The setting value was null for {memberInfo.Name}");
-                    return;
-                }
-                settingType ??= typeof(object);
-                if (memberInfo is FieldInfo fieldInfo)
-                {
+                if (targetType.IsValueType && Nullable.GetUnderlyingType(targetType) is null)
+                    throw new ArgumentException($"A null value cannot be assigned to {memberInfo.Name}.", nameof(settingValue));
+            }
+            else if (!targetType.IsInstanceOfType(settingValue))
+            {
+                settingValue = GetConvertedTypeValue(settingValue, targetType);
+            }
+
+            switch (memberInfo)
+            {
+                case FieldInfo fieldInfo:
                     fieldInfo.SetValue(settings, settingValue);
-                    return;
-                }
-
-                if (memberInfo is PropertyInfo propertyInfo)
-                {
-                    MethodInfo? setMethod = (propertyInfo?.SetMethod)
-                        ?? throw new NullReferenceException($"MauiSettings: Cannot set {memberInfo.Name} property! (Read only)");
-                    // If the settings value type doesn't match the target type of the field.
-                    // Maui saves the settings as string, so this conversion is needed.
-                    if (settingValue.GetType() != settingType)
-                    {
-                        settingValue = GetConvertedTypeValue(settingValue, settingType);
-                    }
-
-                    setMethod.Invoke(settings,[settingValue]);
-                    return;
-                }
+                    break;
+                case PropertyInfo propertyInfo:
+                    MethodInfo setMethod = propertyInfo.SetMethod
+                        ?? throw new InvalidOperationException($"Cannot set {memberInfo.Name}; the property is read-only.");
+                    setMethod.Invoke(settings, [settingValue]);
+                    break;
+                default:
+                    throw new NotSupportedException($"The member type '{memberInfo.MemberType}' is not supported for {memberInfo.Name}.");
             }
-            catch (Exception)
-            {
-                //throw new NotSupportedException($"MauiSettings: The type '{memberInfo.GetType()}' is not supported for the field: {memberInfo.Name}", exc);
-            }
-
         }
 
         public static Type? GetSettingType(MemberInfo memberInfo)
@@ -133,22 +123,25 @@ namespace AndreasReitberger.Maui.Helper
 
         public static object? GetConvertedTypeValue(object setting, Type settingsType)
         {
-            if (settingsType is not null)
+            ArgumentNullException.ThrowIfNull(setting);
+            ArgumentNullException.ThrowIfNull(settingsType);
+
+            Type conversionType = Nullable.GetUnderlyingType(settingsType) ?? settingsType;
+            if (conversionType.IsInstanceOfType(setting))
+                return setting;
+            if (conversionType.IsEnum)
+                return setting is string enumName
+                    ? Enum.Parse(conversionType, enumName, ignoreCase: true)
+                    : Enum.ToObject(conversionType, setting);
+
+            if (setting is string text)
             {
-                try
-                {
-                    if (setting?.GetType() == settingsType)
-                        return setting;
-                    return setting?.GetType() == typeof(string)
-                        ? Activator.CreateInstance(settingsType, [setting as string])
-                        : Convert.ChangeType(setting, settingsType);
-                }
-                catch (Exception)
-                {
-                    return null;
-                }
+                ConstructorInfo? stringConstructor = conversionType.GetConstructor([typeof(string)]);
+                if (stringConstructor is not null)
+                    return stringConstructor.Invoke([text]);
             }
-            return null;
+
+            return Convert.ChangeType(setting, conversionType);
         }
     }
 }
