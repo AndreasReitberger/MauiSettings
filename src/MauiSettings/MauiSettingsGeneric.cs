@@ -50,6 +50,7 @@ namespace AndreasReitberger.Maui
         #region Variables
 
         static readonly Lock lockObject = new();
+        static readonly ConcurrentDictionary<Type, MemberInfo[]> DeclaredMembersCache = new();
         #endregion
 
         #region Properties
@@ -294,30 +295,24 @@ namespace AndreasReitberger.Maui
 
         public static async Task<Dictionary<string, Tuple<object?, Type>>> ToDictionaryAsync(object? settings, JsonSerializerContext? context = null, bool secureOnly = false, string? key = null, string? sharedName = null)
         {
-            if (true)
-            {
-                Dictionary<string, Tuple<object?, Type>> setting = [];
-                IEnumerable<MemberInfo>? declaredMembers = settings?.GetType().GetTypeInfo().DeclaredMembers;
-
-                MauiSettingsMemberInfo settingsObjectInfo = new();
-                MauiSettingsInfo settingsInfo = new();
-                if (declaredMembers is null) return setting;
-
-                foreach (MemberInfo mInfo in declaredMembers)
-                {
-                    settingsObjectInfo.OrignalSettingsObject = settings;
-                    settingsObjectInfo.Info = mInfo;
-                    // Handles saving the settings to the Maui.Storage.Preferences
-                    MauiSettingsInfo? settingsPair = await ProcessSettingsInfoAsKeyValuePairAsync(
-                        settingsObjectInfo, settingsInfo, context: context, secureOnly: secureOnly, key: key, keeyEncrypted: true, sharedName: sharedName
-                        );
-                    if (settingsPair is not null && !settingsPair.SkipForExport)
-                    {
-                        setting.TryAdd(settingsPair.Name, new Tuple<object?, Type>(settingsPair.Value ?? settingsPair.Default, settingsPair.SettingsType ?? typeof(object)));
-                    }
-                }
+            Dictionary<string, Tuple<object?, Type>> setting = [];
+            if (settings is null)
                 return setting;
+
+            MauiSettingsMemberInfo settingsObjectInfo = new();
+            MauiSettingsInfo settingsInfo = new();
+            foreach (MemberInfo mInfo in GetDeclaredMembers(settings.GetType()))
+            {
+                settingsObjectInfo.OrignalSettingsObject = settings;
+                settingsObjectInfo.Info = mInfo;
+                MauiSettingsInfo? settingsPair = await ProcessSettingsInfoAsKeyValuePairAsync(
+                    settingsObjectInfo, settingsInfo, context: context, secureOnly: secureOnly, key: key, keeyEncrypted: true, sharedName: sharedName);
+                if (settingsPair is not null && !settingsPair.SkipForExport)
+                {
+                    setting.TryAdd(settingsPair.Name, new Tuple<object?, Type>(settingsPair.Value ?? settingsPair.Default, settingsPair.SettingsType ?? typeof(object)));
+                }
             }
+            return setting;
         }
 
         public static Task<ConcurrentDictionary<string, Tuple<object?, Type>>> ToConcurrentDictionaryAsync(JsonSerializerContext context)
@@ -328,7 +323,7 @@ namespace AndreasReitberger.Maui
         public static async Task<ConcurrentDictionary<string, Tuple<object?, Type>>> ToConcurrentDictionaryAsync(object? settings, JsonSerializerContext? context = null, bool secureOnly = false, string? key = null, string? sharedName = null)
         {
             ConcurrentDictionary<string, Tuple<object?, Type>> setting = new();
-            List<MemberInfo>? members = GetClassMetaAsList(settings);
+            MemberInfo[]? members = GetClassMetaAsList(settings);
 
             MauiSettingsMemberInfo settingsObjectInfo = new();
             MauiSettingsInfo settingsInfo = new();
@@ -374,21 +369,18 @@ namespace AndreasReitberger.Maui
         #endregion
 
         #region Private
-        static List<MemberInfo>? GetClassMetaAsList(object? settings)
+        static MemberInfo[]? GetClassMetaAsList(object? settings)
         {
             if (ThrowIfSettingsObjectIsNull)
                 ArgumentNullException.ThrowIfNull(settings);
             else if (settings is null)
                 return null;
-            lock (lockObject)
-            {
-                // Get all member infos from the passed settingsObject
-                IEnumerable<MemberInfo>? declaredMembers = settings?.GetType().GetTypeInfo().DeclaredMembers;
-                //MauiSettingsMemberInfo settingsObjectInfo = new();
-                //MauiSettingsInfo settingsInfo = new();
-                return declaredMembers?.ToList();
-            }
+            return GetDeclaredMembers(settings.GetType());
         }
+
+        static MemberInfo[] GetDeclaredMembers(Type settingsType)
+            => DeclaredMembersCache.GetOrAdd(settingsType, static type => [.. type.GetTypeInfo().DeclaredMembers]);
+
         static void GetClassMeta(
             object? settings,
             MauiSettingsActions mode, JsonSerializerContext? context = null, MauiSettingsTarget target = MauiSettingsTarget.Local,            
@@ -403,7 +395,7 @@ namespace AndreasReitberger.Maui
             lock (lockObject)
             {
                 // Get all member infos from the passed settingsObject
-                IEnumerable<MemberInfo> declaredMembers = settings.GetType().GetTypeInfo().DeclaredMembers;
+                MemberInfo[] declaredMembers = GetDeclaredMembers(settings.GetType());
 
                 MauiSettingsMemberInfo settingsObjectInfo = new();
                 MauiSettingsInfo settingsInfo = new();
@@ -429,7 +421,7 @@ namespace AndreasReitberger.Maui
                 return false;
             Debug.WriteLine($"MauiSettings: Called '{nameof(GetClassMetaAsync)}' => Mode = '{mode}' / Target = '{target}' (SharedName: ' {sharedName} ')");
             // Get all member infos from the passed settingsObject
-            IEnumerable<MemberInfo> declaredMembers = settings.GetType().GetTypeInfo().DeclaredMembers;
+            MemberInfo[] declaredMembers = GetDeclaredMembers(settings.GetType());
 
             MauiSettingsMemberInfo settingsObjectInfo = new();
             MauiSettingsInfo settingsInfo = new();
@@ -458,7 +450,7 @@ namespace AndreasReitberger.Maui
                 return false;
             Debug.WriteLine($"MauiSettings: Called '{nameof(GetMetaFromDictionaryAsync)}' => Mode = '{mode}' / Target = '{target}' (SharedName: '{sharedName}')");
             // Get all member infos from the passed settingsObject
-            IEnumerable<MemberInfo> declaredMembers = settings.GetType().GetTypeInfo().DeclaredMembers;
+            MemberInfo[] declaredMembers = GetDeclaredMembers(settings.GetType());
 
             MauiSettingsMemberInfo settingsObjectInfo = new();
             MauiSettingsInfo settingsInfo = new();
@@ -586,14 +578,9 @@ namespace AndreasReitberger.Maui
             MauiSettingBaseAttribute? settingBaseAttribute = null;
             if (settingsObjectInfo.Info is not null)
             {
-                List<MauiSettingAttribute> settingBaseAttributes
-                    = [.. settingsObjectInfo.Info.GetCustomAttributes<MauiSettingAttribute>(inherit: false)];
-                if (settingBaseAttributes.Count == 0)
-                {
-                    // If the member has not the needed MauiSettingsAttribute, continue with the search
+                settingBaseAttribute = settingsObjectInfo.Info.GetCustomAttribute<MauiSettingAttribute>(inherit: false);
+                if (settingBaseAttribute is null)
                     return false;
-                }
-                settingBaseAttribute = settingBaseAttributes.FirstOrDefault();
             }
             if (settingsObjectInfo.Info is not null && settingBaseAttribute is not null)
             {
@@ -779,14 +766,9 @@ namespace AndreasReitberger.Maui
             MauiSettingBaseAttribute? settingBaseAttribute = null;
             if (settingsObjectInfo.Info is not null)
             {
-                List<MauiSettingAttribute> settingBaseAttributes
-                    = [.. settingsObjectInfo.Info.GetCustomAttributes<MauiSettingAttribute>(inherit: false)];
-                if (settingBaseAttributes?.Count == 0)
-                {
-                    // If the member has not the needed MauiSettingsAttribute, continue with the search
+                settingBaseAttribute = settingsObjectInfo.Info.GetCustomAttribute<MauiSettingAttribute>(inherit: false);
+                if (settingBaseAttribute is null)
                     return MauiSettingsResults.Skipped;
-                }
-                settingBaseAttribute = settingBaseAttributes?.FirstOrDefault();
                 settingsInfo.Name = MauiSettingNameFormater.GetFullSettingName(settingsObjectInfo.OrignalSettingsObject?.GetType(), settingsObjectInfo.Info, settingBaseAttribute);
                 settingsInfo.SettingsType = (settingsInfo.SettingsType = MauiSettingsObjectHelper.GetSettingType(settingsObjectInfo.Info));
                 settingsInfo.Default = MauiSettingsObjectHelper.GetDefaultValue(settingBaseAttribute, settingsInfo.SettingsType);
@@ -1202,14 +1184,9 @@ namespace AndreasReitberger.Maui
             MauiSettingBaseAttribute? settingBaseAttribute = null;
             if (settingsObjectInfo.Info is not null)
             {
-                List<MauiSettingAttribute> settingBaseAttributes
-                    = [.. settingsObjectInfo.Info.GetCustomAttributes<MauiSettingAttribute>(inherit: false)];
-                if (settingBaseAttributes?.Count == 0)
-                {
-                    // If the member has not the needed MauiSettingsAttribute, continue with the search
+                settingBaseAttribute = settingsObjectInfo.Info.GetCustomAttribute<MauiSettingAttribute>(inherit: false);
+                if (settingBaseAttribute is null)
                     return null;
-                }
-                settingBaseAttribute = settingBaseAttributes?.FirstOrDefault();
                 settingsInfo.Name = MauiSettingNameFormater.GetFullSettingName(settingsObjectInfo.OrignalSettingsObject?.GetType(), settingsObjectInfo.Info, settingBaseAttribute);
                 settingsInfo.SettingsType = (settingsInfo.SettingsType = MauiSettingsObjectHelper.GetSettingType(settingsObjectInfo.Info));
                 settingsInfo.Default = MauiSettingsObjectHelper.GetDefaultValue(settingBaseAttribute, settingsInfo.SettingsType);
